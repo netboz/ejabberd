@@ -562,6 +562,21 @@ handle_connect(#connect{clean_start = CleanStart} = Pkt,
                 ok ->
                     case open_session(State, JID, CleanStart) of
                         {ok, SessionPresent, State1} ->
+                            %% Onia carry-fork (#71): fire mqtt_session_open
+                            %% once the session is registered (register_session
+                            %% ran inside open_session/3) and BEFORE CONNACK is
+                            %% sent, so observers install per-session state
+                            %% before the client can publish (the client only
+                            %% publishes after CONNACK, and that packet waits in
+                            %% the mailbox until handle_connect returns).
+                            %% See Onia doc/architecture-h §16.0/§16.4.
+                            ejabberd_hooks:run(
+                              mqtt_session_open,
+                              (State1#state.jid)#jid.lserver,
+                              [self(),
+                               (State1#state.jid)#jid.lresource,
+                               State1#state.jid,
+                               State1#state.peername]),
                             State2 = set_session_properties(State1, Pkt),
                             ConnackProps = get_connack_properties(State2, Pkt),
                             Connack = #connack{session_present = SessionPresent,
