@@ -1,0 +1,48 @@
+From ea0cbe1c96eac95a72b32522151ff3220e659cfe Mon Sep 17 00:00:00 2001
+From: Yan Guiborat <yan.guiborat@gmail.com>
+Date: Sun, 31 May 2026 19:45:33 +0200
+Subject: [PATCH 1/2] Add mqtt_session_open hook (Onia #71)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Fire ejabberd_hooks:run(mqtt_session_open, LServer,
+[SessionPid, ClientId, AuthIdentity, PeerAddr]) once the session is
+registered in handle_connect/2 and before CONNACK is sent, so observers
+can install per-session state before the client publishes.
+
+Onia carry-fork; never submitted upstream (see Onia §16.15).
+Onia doc/architecture-h/16-scope-protocol.md §16.0/§16.4.
+---
+ src/mod_mqtt_session.erl | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/mod_mqtt_session.erl b/src/mod_mqtt_session.erl
+index c4dc80454..0372519d7 100644
+--- a/src/mod_mqtt_session.erl
++++ b/src/mod_mqtt_session.erl
+@@ -562,6 +562,21 @@ handle_connect(#connect{clean_start = CleanStart} = Pkt,
+                 ok ->
+                     case open_session(State, JID, CleanStart) of
+                         {ok, SessionPresent, State1} ->
++                            %% Onia carry-fork (#71): fire mqtt_session_open
++                            %% once the session is registered (register_session
++                            %% ran inside open_session/3) and BEFORE CONNACK is
++                            %% sent, so observers install per-session state
++                            %% before the client can publish (the client only
++                            %% publishes after CONNACK, and that packet waits in
++                            %% the mailbox until handle_connect returns).
++                            %% See Onia doc/architecture-h §16.0/§16.4.
++                            ejabberd_hooks:run(
++                              mqtt_session_open,
++                              (State1#state.jid)#jid.lserver,
++                              [self(),
++                               (State1#state.jid)#jid.lresource,
++                               State1#state.jid,
++                               State1#state.peername]),
+                             State2 = set_session_properties(State1, Pkt),
+                             ConnackProps = get_connack_properties(State2, Pkt),
+                             Connack = #connack{session_present = SessionPresent,
+-- 
+2.54.0
+
