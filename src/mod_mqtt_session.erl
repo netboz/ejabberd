@@ -415,10 +415,55 @@ stop(#state{session_expiry = SessExp} = State, Reason) ->
                         true ->
                              State1
                      end,
+	    %% Onia carry-fork (#71): the connection is torn down here, but the
+	    %% session process lingers (session_expiry > 0) until the shutdown
+	    %% timer fires terminate/2 — up to an hour with onbrater's config.
+	    %% §16 dialog rooms are connection-scoped, so fire mqtt_session_close
+	    %% NOW (after the immediate-LWT branch above) rather than waiting for
+	    %% the deferred terminate/2; otherwise rooms leak for the whole expiry
+	    %% window on a network drop. The once-guard stops terminate/2 from
+	    %% double-firing later. See Onia §16.0/§16.2.
+	    onia_run_session_close_hook(State2, Reason),
 	    State3 = set_timeout(State2, SessExp),
 	    State4 = State3#state{stop_reason = Reason},
 	    noreply(State4)
     end.
+
+%% Onia carry-fork (#71): fire mqtt_session_close exactly once per session
+%% end. The once-guard uses the process dictionary (process-local, vanishes
+%% when the session process exits) so no #state{} field is added — a new
+%% field would shift record offsets that onbrater's compat shim pins
+%% (peername at element 5). Reason maps to the canonical Onia set; any
+%% unrecognised cause falls back to `unclean` (the conservative will-fired
+%% default) rather than crash or invent an atom.
+-spec onia_run_session_close_hook(state(), error_reason()) -> ok.
+onia_run_session_close_hook(#state{jid = #jid{} = JID}, Reason) ->
+    case get(onia_session_close_fired) of
+        true ->
+            ok;
+        _ ->
+            put(onia_session_close_fired, true),
+            ejabberd_hooks:run(
+              mqtt_session_close,
+              JID#jid.lserver,
+              [self(), JID#jid.lresource,
+               onia_canonical_close_reason(Reason)])
+    end;
+onia_run_session_close_hook(_, _) ->
+    ok.
+
+-spec onia_canonical_close_reason(term()) ->
+          clean | unclean | takeover | keepalive_timeout | server_shutdown.
+onia_canonical_close_reason({peer_disconnected, 'normal-disconnection', _}) -> clean;
+onia_canonical_close_reason({peer_disconnected, _, _}) -> unclean;
+onia_canonical_close_reason({socket, _}) -> unclean;
+onia_canonical_close_reason({codec, _}) -> unclean;
+onia_canonical_close_reason({replaced, _}) -> takeover;
+onia_canonical_close_reason({resumed, _}) -> takeover;
+onia_canonical_close_reason(idle_connection) -> keepalive_timeout;
+onia_canonical_close_reason(session_expired) -> clean;
+onia_canonical_close_reason(shutdown) -> server_shutdown;
+onia_canonical_close_reason(_) -> unclean.
 
 %% Here is the code upgrading state between different
 %% code versions. This is needed when doing session resumption from
